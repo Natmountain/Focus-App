@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Anchor">
+<title>Anchor</title>
+<style>
+:root{--bg:#000;--card:#0f0f0f;--ink:#fff;--mut:#8e8e8e;--acc:#fefefe;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif;padding:calc(16px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom));max-width:480px;margin:auto}
+section{background:var(--card);border-radius:18px;padding:16px;margin-bottom:12px}
+input,select,button{font:inherit;color:inherit;background:#1c1c1c;border:0;border-radius:12px;padding:12px;width:100%;box-sizing:border-box;margin-top:8px}
+button{background:var(--acc);color:var(--bg);font-weight:700}
+#time{font-size:64px;font-weight:700;text-align:center;font-variant-numeric:tabular-nums}
+.mut{color:var(--mut);font-size:14px}
+.grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center}
+.bars{height:110px;align-items:end;margin-top:8px}
+.bars i{display:block;background:#3d3d3d;border-radius:4px 4px 0 0;min-height:2px}
+.bars i.now{background:var(--acc)}
+.day{padding:7px 0;border-radius:8px;font-size:13px}
+[hidden]{display:none!important}
+body{padding-bottom:calc(90px + env(safe-area-inset-bottom))}
+#ring{width:240px;height:240px;margin:8px auto;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--acc) calc(var(--p,0)*1%),#262626 0)}
+#ring>div{width:216px;height:216px;border-radius:50%;background:var(--card);display:grid;place-items:center}
+#time{font-size:48px}
+.round{display:flex;justify-content:space-between}
+.round button{width:64px;height:64px;border-radius:50%;padding:0;background:#1c1c1c;color:var(--ink)}
+.round button.on{background:var(--acc);color:var(--bg)}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;background:var(--bg);padding:8px 16px calc(8px + env(safe-area-inset-bottom))}
+nav button{background:none;color:var(--mut)}
+nav button.on{background:#1c1c1c;color:var(--ink)}
+</style>
+</head>
+<body>
+<h1>Anchor</h1>
+<main id="focus">
+<section id="setup">
+<input id="task" placeholder="What are you working on?">
+<input type="hidden" id="target" value="15">
+<p class="mut">Session length (minutes)</p>
+<div class="round" id="lengths"><button data-v="15" class="on">15</button><button data-v="30">30</button><button data-v="60">60</button><button data-v="custom" style="font-size:13px">Custom</button></div>
+<input type="number" id="custom" min="1" max="600" inputmode="numeric" placeholder="Minutes" hidden>
+<label><input type="checkbox" id="hard" style="width:auto"> Hard mode (only counts while face down)</label>
+<button id="start">Start session</button>
+</section>
+<section id="run" hidden>
+<div id="name"></div><div id="ring"><div><div id="time"></div></div></div><p class="mut" id="status"></p>
+<button id="stop">End and save</button>
+</section>
+</main>
+<main id="stats" hidden>
+<section><b id="streak"></b><div class="mut" id="best"></div></section>
+<section><b id="week"></b><div class="mut" id="avg"></div><div class="grid bars" id="bars"></div><div class="grid mut" id="labels"></div></section>
+<section><b>When you start</b><div id="hours" class="mut"></div></section>
+<section><b id="month"></b><div class="grid" id="cal"></div></section>
+</main>
+<nav><button class="on" data-tab="focus">Focus</button><button data-tab="stats">Stats</button></nav>
+<script>
+const $=id=>document.getElementById(id);
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+let log=load('log',[]),s=load('session',null),down=false,lock;
+if(s&&s.hard)s.last=Date.now();
+const key=d=>new Date(d).toDateString();
+const fmt=ms=>{const t=Math.floor(ms/1000),h=Math.floor(t/3600);return (h?h+':':'')+String(Math.floor(t/60)%60).padStart(2,'0')+':'+String(t%60).padStart(2,'0')};
+const hm=ms=>Math.floor(ms/36e5)+'h '+Math.floor(ms/6e4)%60+'m';
+async function awake(){try{lock=await navigator.wakeLock.request('screen')}catch{}}
+
+$('start').onclick=async()=>{
+  if(!(+$('target').value>=1)){$('custom').focus();return}
+  const hard=$('hard').checked;
+  if(hard){
+    try{
+      if(window.DeviceOrientationEvent?.requestPermission&&await DeviceOrientationEvent.requestPermission()!=='granted')throw 0;
+    }catch{$('hard').checked=false;$('start').textContent='Motion access refused. Tap to start normally';return}
+  }
+  const now=Date.now();
+  s={task:$('task').value||'Focus',target:+$('target').value*60000,hard,start:now,last:now,acc:0,pickups:0};
+  down=false;awake();tick();
+};
+function finish(){
+  if(s.acc>=60000){log.push({start:s.start,ms:s.acc,task:s.task});save('log',log)}
+  s=null;save('session',s);lock?.release();$('start').textContent='Start session';stats();show();
+}
+$('stop').onclick=()=>{tick();if(s)finish()};
+
+addEventListener('deviceorientation',e=>{
+  if(!s?.hard||e.beta===null)return;
+  const now=Math.abs(e.beta)>150;
+  if(now!==down){tick();if(!s)return;if(down)s.pickups++;down=now}
+});
+document.addEventListener('visibilitychange',()=>{
+  if(!s)return;
+  if(document.hidden){tick();if(s?.hard&&down){s.pickups++;down=false}}
+  else{if(s.hard)s.last=Date.now();awake();tick()}
+});
+function tick(){
+  if(s){
+    const now=Date.now();
+    if(!s.hard||down)s.acc+=now-s.last;
+    s.last=now;
+    if(s.target&&s.acc>=s.target){s.acc=s.target;return finish()}
+    save('session',s);
+  }
+  show();
+}
+function show(){
+  $('setup').hidden=!!s;$('run').hidden=!s;
+  if(!s)return;
+  $('name').textContent=s.task;
+  $('ring').style.setProperty('--p',s.target?s.acc/s.target*100:0);
+  $('time').textContent=fmt(s.target?s.target-s.acc:s.acc);
+  $('status').textContent=s.hard?(down?'Counting. ':'Paused: put the phone face down. ')+'Pickups: '+s.pickups:'Keeps counting even if you leave the app.';
+}
+function stats(){
+  const days={};log.forEach(x=>days[key(x.start)]=(days[key(x.start)]||0)+x.ms);
+  const today=new Date();today.setHours(12,0,0,0);
+  const shift=n=>{const d=new Date(today);d.setDate(d.getDate()+n);return d};
+  let cur=0,i=days[key(today)]?0:-1;while(days[key(shift(i))]){cur++;i--}
+  let best=0,run=0,prev=0;
+  Object.keys(days).map(k=>new Date(k).setHours(12)).sort((a,b)=>a-b).forEach(t=>{run=prev&&Math.round((t-prev)/864e5)===1?run+1:1;prev=t;best=Math.max(best,run)});
+  $('streak').textContent='Streak: '+cur+' days';$('best').textContent='Best: '+best+' days';
+  const mon=-((today.getDay()+6)%7),week=[0,1,2,3,4,5,6].map(n=>days[key(shift(mon+n))]||0);
+  const total=week.reduce((a,b)=>a+b),max=Math.max(...week,1);
+  $('week').textContent=hm(total)+' this week';$('avg').textContent=hm(total/(1-mon))+' a day';
+  $('bars').innerHTML=week.map((v,n)=>`<i class="${n===-mon?'now':''}" style="height:${v/max*100}%"></i>`).join('');
+  $('labels').innerHTML=[...'MTWTFSS'].map(c=>`<span>${c}</span>`).join('');
+  const hrs=Array(24).fill(0);log.forEach(x=>hrs[new Date(x.start).getHours()]++);
+  const top=Math.max(...hrs);
+  $('hours').textContent=top?'Most often around '+hrs.indexOf(top)+':00':'No sessions yet';
+  const y=today.getFullYear(),m=today.getMonth();
+  $('month').textContent=today.toLocaleDateString('en-GB',{month:'long',year:'numeric'});
+  let html='<span></span>'.repeat((new Date(y,m,1).getDay()+6)%7);
+  for(let d=1;d<=new Date(y,m+1,0).getDate();d++){
+    const on=days[key(new Date(y,m,d))];
+    html+=`<span class="day" style="${on?'background:var(--acc);color:var(--bg)':''}">${d}</span>`;
+  }
+  $('cal').innerHTML=html;
+}
+const pick=(sel,fn)=>document.querySelectorAll(sel).forEach(b=>b.onclick=()=>{document.querySelectorAll(sel).forEach(x=>x.classList.toggle('on',x===b));fn(b.dataset)});
+pick('#lengths button',d=>{const c=d.v==='custom';$('custom').hidden=!c;$('target').value=c?$('custom').value:d.v});
+$('custom').oninput=()=>$('target').value=$('custom').value;
+pick('nav button',d=>{$('focus').hidden=d.tab!=='focus';$('stats').hidden=d.tab!=='stats'});
+stats();tick();if(s)awake();
+setInterval(tick,500);
+</script>
+</body>
+</html>
